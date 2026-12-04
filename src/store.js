@@ -1,0 +1,16 @@
+import {seedProducts,availability,transition,days,today} from './domain.js';
+const url=import.meta.env.VITE_SUPABASE_URL, key=import.meta.env.VITE_SUPABASE_ANON_KEY;
+export const cloud=Boolean(url&&key);
+const read=(k,f)=>{try{return JSON.parse(localStorage.getItem('vaibhavi-'+k))??f}catch{return f}};
+const save=(k,v)=>localStorage.setItem('vaibhavi-'+k,JSON.stringify(v));
+export const session=()=>read('session',null);
+function token(){return session()?.access_token||key}
+async function request(path,opts={}){const r=await fetch(url+path,{...opts,headers:{apikey:key,Authorization:'Bearer '+token(),'Content-Type':'application/json',...opts.headers}});const t=await r.text();let v;try{v=JSON.parse(t)}catch{v=t}if(!r.ok)throw Error(v?.message||v?.error_description||'Request failed');return v}
+const rpc=(fn,body)=>request('/rest/v1/rpc/'+fn,{method:'POST',body:JSON.stringify(body)});
+export async function login(email,password){if(!cloud){save('session',{demo:true});return}const s=await request('/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email,password})});save('session',s);if(!(await rpc('is_owner',{}))){logout();throw Error('Owner access required')}}
+export const logout=()=>localStorage.removeItem('vaibhavi-session');
+export async function catalogue(start,end){if(cloud)return rpc('jewellery_catalogue',{p_start:start,p_end:end});const p=read('products',seedProducts),b=read('bookings',[]);return p.filter(x=>x.active).map(x=>({...x,availability:availability(x,b,start,end)}))}
+export async function adminData(){if(cloud){const [products,bookings]=await Promise.all([request('/rest/v1/jewellery?select=*&order=name'),request('/rest/v1/rentals?select=*&order=created_at.desc')]);return {products,bookings}}return {products:read('products',seedProducts),bookings:read('bookings',[])}}
+export async function book(p,start,end,name,phone){const normalized=phone.replace(/[^0-9]/g,'');if(name.trim().length<2||name.length>80||normalized.length<10||normalized.length>15)throw Error('Enter a valid name and mobile number');const duration=days(start,end);if(start<today()||duration<1||duration>31)throw Error('Please select a rental period of 1–31 days');if(cloud)return rpc('request_rental',{p_id:p.id,p_start:start,p_end:end,p_name:name,p_phone:phone});const {products,bookings}=await adminData(),item=products.find(x=>x.id===p.id);if(!item||availability(item,bookings,start,end)!=='Available')throw Error('Jewellery is no longer available');const b={id:crypto.randomUUID(),product_id:p.id,start,end,name:name.trim(),phone:normalized,status:'pending',rent:duration*item.price,deposit:item.deposit,created_at:new Date().toISOString()};save('bookings',[b,...bookings]);return b}
+export async function updateBooking(id,status){if(cloud)return rpc('change_rental',{p_id:id,p_status:status});const {products,bookings}=await adminData();const b=bookings.find(x=>x.id===id);if(!b)throw Error('Booking not found');save('bookings',bookings.map(x=>x.id===id?transition(x,status,bookings,products):x))}
+export async function updateProduct(p){if(cloud)return request('/rest/v1/jewellery?on_conflict=id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates'},body:JSON.stringify(p)});const {products}=await adminData();save('products',[...products.filter(x=>x.id!==p.id),p])}
